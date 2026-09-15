@@ -8,8 +8,12 @@
  * touches the network: it writes the finished dossier into the same `briefcase:<slug>` key
  * the React app reads, so it is live at briefcase.jamesraybould.me/<company>/<date>.
  *
- * Credentials come from Profiler's .env.local — Briefcase has no local env file and
- * deliberately shares Profiler's Upstash instance, namespaced by the `briefcase:` prefix.
+ * Credentials: environment variables first, then Profiler's .env.local on the Mac if it
+ * exists — Briefcase has no local env file and deliberately shares Profiler's Upstash
+ * instance, namespaced by the `briefcase:` prefix. In a cloud session
+ * (CLAUDE_CODE_REMOTE=true) the token is absent and the proxy attaches it.
+ *
+ * Any failed request prints one UNAVAILABLE line and exits 3.
  *
  * Usage:
  *   node publish.mjs --file <dossier.json>   → writes it, prints the URL
@@ -18,38 +22,56 @@
  */
 
 import fs from "fs";
+import os from "os";
 import path from "path";
 
 const SITE = "https://briefcase.jamesraybould.me";
-const ENV_FILE = "/Users/jamesraybould/pro/.env.local";
+const ENV_FILE = path.join(os.homedir(), "pro", ".env.local");
 
-if (!fs.existsSync(ENV_FILE)) {
-  console.error(`Missing ${ENV_FILE} — run: cd ~/pro && npx vercel env pull .env.local --environment production`);
-  process.exit(1);
-}
-for (const line of fs.readFileSync(ENV_FILE, "utf8").split("\n")) {
-  const m = line.match(/^([A-Z_]+)="?([^"]*)"?$/);
-  if (m) process.env[m[1]] ??= m[2];
+if (fs.existsSync(ENV_FILE)) {
+  for (const line of fs.readFileSync(ENV_FILE, "utf8").split("\n")) {
+    const m = line.match(/^([A-Z_]+)="?([^"]*)"?$/);
+    if (m) process.env[m[1]] ??= m[2];
+  }
 }
 
 const URL_ = process.env.KV_REST_API_URL;
 const TOKEN = process.env.KV_REST_API_TOKEN;
-if (!URL_ || !TOKEN) {
-  console.error("No Upstash credentials found.");
-  process.exit(1);
+const CLOUD = process.env.CLAUDE_CODE_REMOTE === "true";
+
+function unavailable(reason) {
+  console.error(`UNAVAILABLE: briefcase publish — ${reason}`);
+  process.exit(3);
 }
+if (!URL_) unavailable("KV_REST_API_URL not set");
+if (!TOKEN && !CLOUD) unavailable("KV_REST_API_TOKEN not set");
+const HOST = URL.canParse(URL_) ? new URL(URL_).host : URL_;
 
 async function redis(args) {
-  const res = await fetch(URL_, {
-    method: "POST",
-    headers: { Authorization: `Bearer ${TOKEN}`, "Content-Type": "application/json" },
-    body: JSON.stringify(args.map(String)),
-    cache: "no-store",
-  });
-  if (!res.ok) throw new Error(`redis ${res.status}: ${await res.text()}`);
-  const { result, error } = await res.json();
-  if (error) throw new Error(`redis: ${error}`);
-  return result;
+  let res, body;
+  try {
+    res = await fetch(URL_, {
+      method: "POST",
+      // No token in a cloud session: send no Authorization header and let the proxy add it.
+      headers: { ...(TOKEN && { Authorization: `Bearer ${TOKEN}` }), "Content-Type": "application/json" },
+      body: JSON.stringify(args.map(String)),
+      cache: "no-store",
+      signal: AbortSignal.timeout(20_000),
+    });
+    body = await res.text();
+  } catch (err) {
+    unavailable(`${HOST} returned ${err.cause?.code ?? err.cause?.message ?? err.name}`);
+  }
+  if (!res.ok) unavailable(`${HOST} returned ${res.status}`);
+  if (!body) unavailable(`${HOST} returned an empty body`);
+  let parsed;
+  try {
+    parsed = JSON.parse(body);
+  } catch {
+    unavailable(`${HOST} returned a non-JSON body`);
+  }
+  if (parsed.error) throw new Error(`redis: ${parsed.error}`);
+  return parsed.result;
 }
 
 const MONTHS = ["January","February","March","April","May","June","July","August","September","October","November","December"];

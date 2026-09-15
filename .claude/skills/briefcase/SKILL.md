@@ -3,9 +3,6 @@ name: briefcase
 description: Build a team dossier on a company — scrape their team page, profile every person, and produce a sharp intelligence-style analysis. Runs locally on the subscription (no API cost) and publishes to briefcase.jamesraybould.me. Use when James types /briefcase, gives a company team or leadership page URL, or asks for a dossier, team analysis or rundown on a company's people before a meeting.
 ---
 
-<!-- portable copy: lives in this repo so cloud sessions get it -->
-`$REPO` = this repository's root: the working directory in a cloud session, `/Users/jamesraybould/Documents/briefcase` locally.
-
 # Briefcase, in the terminal
 
 Same dossier as briefcase.jamesraybould.me. The difference is where the work happens: **you
@@ -14,10 +11,23 @@ and never wakes the Railway backend. Only the publish step touches the network.
 
 ## Step 1 — Load the prompts
 
+Find the app repo: `$HOME/Documents/briefcase` on the Mac, or the attached
+`londonjames/briefcase` checkout next to the project in a cloud session.
+
+```bash
+BRIEFCASE="$HOME/Documents/briefcase"; [ -d "$BRIEFCASE" ] || BRIEFCASE="$(dirname "${CLAUDE_PROJECT_DIR:-$PWD}")/briefcase"
+[ -f "$BRIEFCASE/scripts/publish.mjs" ] && echo "$BRIEFCASE" || { echo "UNAVAILABLE: needs repo londonjames/briefcase attached to the session"; exit 3; }
+```
+
+If a command in this skill prints `UNAVAILABLE` or exits non-zero, tell James in one line
+which capability is missing and stop. Do not build a dossier from memory or from general
+knowledge of the company. Shell variables do not carry between commands, so use the path
+printed above wherever `$BRIEFCASE` appears below.
+
 Read all three and follow them exactly:
 
 ```
-$REPO/backend/prompts.py
+$BRIEFCASE/backend/prompts.py
 ```
 
 - `TEAM_EXTRACTION_PROMPT` — how to pull people and groups off a team page
@@ -30,9 +40,16 @@ connections. A formulaic HR summary is the failure mode it exists to prevent.
 
 ## Step 2 — Get the team
 
-James gives you a team or leadership page URL. Fetch it (WebFetch, or `curl -s` when you
+James gives you a team or leadership page URL. Fetch it (WebFetch, or `curl -sS` when you
 need the raw HTML) and extract every person per `TEAM_EXTRACTION_PROMPT`: company name,
 groups, and for each member `name`, `title`, `photo_url`, `profile_url`, `bio`.
+
+**In a cloud session (`CLAUDE_CODE_REMOTE=true`) company websites are blocked** by the
+network allowlist. Do not try to work around it and do not fill the gap from what you know.
+Tell James the page cannot be fetched from the cloud and ask him to paste the team page
+text: every name, title and bio, plus photo URLs and profile page text where he has them.
+Work only from what he pastes. A person with no pasted bio has no bio, and without photo
+URLs the cards have no photos; say so rather than guessing.
 
 **Capture the bio off the team page itself.** Leadership pages routinely carry a full bio
 per person inline, in an accordion, or in a modal, and link to no separate profile page. If
@@ -58,7 +75,9 @@ merged. Two cards for one person inflates every count they appear in.
 
 Where members have their own profile pages, fetch them and extract per
 `PROFILE_EXTRACTION_PROMPT`: `bio` (full text, not a summary), `education[]`, `career[]`,
-`personal[]`. Merge those fields into each member object.
+`personal[]`. Merge those fields into each member object. In a cloud session these pages are
+blocked too: use the profile text James pasted, and list the people whose pages you did not
+have.
 
 Where they don't, structure the inline bio you captured in Step 2 the same way — that text
 is the only evidence this dossier will ever have about them, so it gets the same treatment
@@ -158,13 +177,16 @@ cat > /tmp/briefcase.json <<'JSON'
   "insights": [ …6 sections… ]
 }
 JSON
-node $REPO/scripts/publish.mjs --file /tmp/briefcase.json
+node "$BRIEFCASE/scripts/publish.mjs" --file /tmp/briefcase.json
 ```
 
 It fills in `team_count`, `dossier_id` and the slug (`<company>/<dDMonthYYYY>`, the same
 derivation the Flask backend uses), then prints the URL. It refuses a dossier missing
 groups, members, or any of the six sections rather than putting a half-built page on a
 public address.
+
+If it prints `UNAVAILABLE`, tell James the dossier could not be published and why, in one
+line. Do not give him a URL.
 
 Give James the URL. The page has Team and Insights tabs and an Export to Notion button.
 
@@ -174,14 +196,13 @@ When James asks what dossiers exist, what he has run before, or whether a compan
 already:
 
 ```bash
-set -a && source ~/pro/.env.local 2>/dev/null; set +a   # local only; in a cloud session these are already env vars
-node scripts/publish.mjs --list
+node "$BRIEFCASE/scripts/publish.mjs" --list
 ```
 
 Newest first, with the company, headcount, how many of those people actually have a bio,
-the section count and the URL. This is the private archive — reading it needs this machine
-and the Upstash credentials, which is the access control. There is no public index page,
-and the dossier URLs themselves are unlisted rather than secret.
+the section count and the URL. This is the private archive — reading it needs the Upstash
+credentials, which is the access control. There is no public index page, and the dossier
+URLs themselves are unlisted rather than secret.
 
 Two flags in that output are worth reading out to James rather than passing over:
 
@@ -197,9 +218,11 @@ existing one before republishing it to the same slug.
 
 ## Notes
 
-- Credentials come from `~/pro/.env.local` locally, or the cloud environment's variables in a cloud session — Briefcase shares Profiler's
-  Upstash instance under a `briefcase:` prefix. If that file is missing:
-  `cd ~/pro && npx vercel env pull .env.local --environment production`
+- Credentials: `KV_REST_API_URL` and `KV_REST_API_TOKEN` from the environment, then
+  `$HOME/pro/.env.local` if it exists. Briefcase shares Profiler's Upstash instance under a
+  `briefcase:` prefix. In a cloud session the token is not visible and is added to the
+  request after it leaves the session. If the Mac file is missing:
+  `cd "$HOME/pro" && npx vercel env pull .env.local --environment production` (Mac only).
 - There is a separate `team-dossier` skill that targets **Notion**. This one targets the
   Briefcase web app. Different outputs — do not confuse them.
 
