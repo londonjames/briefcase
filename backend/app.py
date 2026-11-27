@@ -2,6 +2,9 @@ import os
 import re
 import json
 import uuid
+import socket
+import ipaddress
+from urllib.parse import urlparse, urljoin
 import threading
 from datetime import datetime
 from flask import Flask, request, jsonify
@@ -187,19 +190,47 @@ def export_to_notion(job_id):
         return jsonify({"error": f"Notion export failed: {str(e)}"}), 500
 
 
+def _is_public_http_url(url):
+    """True if url is http(s) and its host resolves only to public addresses."""
+    parsed = urlparse(url)
+    if parsed.scheme not in ("http", "https") or not parsed.hostname:
+        return False
+    try:
+        infos = socket.getaddrinfo(parsed.hostname, parsed.port or None)
+    except socket.gaierror:
+        return False
+    return all(ipaddress.ip_address(info[4][0].split("%")[0]).is_global for info in infos)
+
+
 @app.route("/api/image-proxy", methods=["GET"])
 def image_proxy():
-    """Proxy external images to avoid hotlink blocking."""
+    """Proxy external images to avoid hotlink blocking.
+
+    Only public http(s) hosts, checked on every redirect hop, and only image
+    responses, so this cannot be used to read internal services or relay pages.
+    """
     from flask import Response
     url = request.args.get("url", "")
     if not url:
         return jsonify({"error": "URL required"}), 400
     try:
-        resp = http_requests.get(url, headers=HEADERS, timeout=15)
+        for _ in range(4):
+            if not _is_public_http_url(url):
+                return jsonify({"error": "URL not allowed"}), 400
+            resp = http_requests.get(url, headers=HEADERS, timeout=15, allow_redirects=False)
+            if resp.is_redirect and resp.headers.get("Location"):
+                url = urljoin(url, resp.headers["Location"])
+                continue
+            break
+        else:
+            return jsonify({"error": "Too many redirects"}), 502
         resp.raise_for_status()
+        content_type = resp.headers.get("Content-Type", "")
+        if not content_type.startswith("image/"):
+            return jsonify({"error": "Not an image"}), 415
         return Response(
             resp.content,
-            content_type=resp.headers.get("Content-Type", "image/jpeg"),
+            content_type=content_type,
             headers={"Cache-Control": "public, max-age=86400"},
         )
     except Exception as e:
