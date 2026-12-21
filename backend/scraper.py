@@ -33,6 +33,10 @@ class FetchError(Exception):
     """No fetcher could retrieve the page."""
 
 
+class NoTeamFoundError(Exception):
+    """The page loaded but lists no people."""
+
+
 def _fetch_requests(url):
     resp = requests.get(url, headers=HEADERS, timeout=30, allow_redirects=True)
     return resp.status_code, resp.text
@@ -356,6 +360,11 @@ def scrape_team(url, progress_callback=None):
 
     # Count total members
     total_members = sum(len(g.get("members", [])) for g in groups)
+    if not total_members:
+        # Nothing to analyse. Stop before paying for it and publishing an empty page.
+        raise NoTeamFoundError(
+            "No people found on that page. Try the company's team or leadership page."
+        )
 
     if progress_callback:
         progress_callback(20, f"Found {total_members} team members. Fetching individual profiles...")
